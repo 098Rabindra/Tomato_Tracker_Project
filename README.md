@@ -1,6 +1,6 @@
 # Tomato Live
 
-Food-delivery order dispatch and rider-tracking backend built with Java 21 and Spring Boot. PostgreSQL stores durable business data, RabbitMQ queues dispatch work, Redis GEO supports nearby-rider queries, and Server-Sent Events (SSE) stream tracking updates.
+Food-delivery order dispatch and rider-tracking backend built with Java 25 and Spring Boot. PostgreSQL stores durable business data, RabbitMQ queues dispatch work, Redis GEO supports nearby-rider queries, and Server-Sent Events (SSE) stream tracking updates.
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for the architecture diagram, logical data model, and trade-offs.
 
@@ -36,7 +36,7 @@ Change the corresponding host port in `.env` if one is already in use. The API c
 
 ### Build and test
 
-The project targets Java 21:
+The project targets Java 25:
 
 ```powershell
 # Windows

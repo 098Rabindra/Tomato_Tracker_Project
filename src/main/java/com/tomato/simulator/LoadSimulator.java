@@ -28,7 +28,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Pure Java 21 Fleet & Order Load Simulator (zero external dependencies).
+ * Pure Java 25 Fleet & Order Load Simulator (zero external dependencies).
  *
  * Defaults match G2 (200 orders, 100 moving riders).
  * Pass --orders 300 --riders 100 --duration 120 for the evaluation benchmark profile.
