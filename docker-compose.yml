@@ -2,13 +2,13 @@ services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_DB: tomato_live
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: tiger
+      POSTGRES_DB: ${POSTGRES_DB:-tomato_live}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tiger}
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT:-5432}:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d tomato_live"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-tomato_live}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -16,7 +16,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "${REDIS_PORT:-6379}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -25,9 +25,12 @@ services:
 
   rabbitmq:
     image: rabbitmq:3-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USERNAME:-tomato}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-tomato-local-password}
     ports:
-      - "5672:5672"
-      - "15672:15672"
+      - "${RABBITMQ_PORT:-5672}:5672"
+      - "${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s
@@ -37,24 +40,40 @@ services:
   app:
     build: .
     ports:
-      - "8080:8080"
+      - "${APP_PORT:-8080}:8080"
     environment:
       PORT: "8080"
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/tomato_live
-      SPRING_DATASOURCE_USERNAME: postgres
-      SPRING_DATASOURCE_PASSWORD: tiger
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-tomato_live}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-postgres}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-tiger}
       SPRING_REDIS_HOST: redis
       SPRING_REDIS_PORT: "6379"
       SPRING_RABBITMQ_HOST: rabbitmq
       SPRING_RABBITMQ_PORT: "5672"
-      SPRING_RABBITMQ_USERNAME: guest
-      SPRING_RABBITMQ_PASSWORD: guest
-      DISPATCH_QUEUE_MODE: rabbitmq
-      LOCATION_STORE_MODE: redis
-      JWT_SECRET: tomato-live-production-secret-key-please-change-me-0123456789abcdef
-      EVAL_ENABLED: "true"
-      PAYMENT_WEBHOOK_SECRET: whsec_aiopen_r2_test
-      RATE_LIMIT_ENABLED: "true"
+      SPRING_RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:-tomato}
+      SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-tomato-local-password}
+      DISPATCH_QUEUE_MODE: ${DISPATCH_QUEUE_MODE:-rabbitmq}
+      DISPATCH_OFFER_TIMEOUT_SECONDS: ${DISPATCH_OFFER_TIMEOUT_SECONDS:-30}
+      DISPATCH_BASE_RADIUS_KM: ${DISPATCH_BASE_RADIUS_KM:-5.0}
+      DISPATCH_MAX_RADIUS_KM: ${DISPATCH_MAX_RADIUS_KM:-15.0}
+      DISPATCH_BATCH_DETOUR_KM: ${DISPATCH_BATCH_DETOUR_KM:-2.0}
+      DISPATCH_CONCURRENCY: ${DISPATCH_CONCURRENCY:-4}
+      DISPATCH_MAX_CONCURRENCY: ${DISPATCH_MAX_CONCURRENCY:-12}
+      LOCATION_STORE_MODE: ${LOCATION_STORE_MODE:-redis}
+      RIDER_OFFLINE_TIMEOUT_SECONDS: ${RIDER_OFFLINE_TIMEOUT_SECONDS:-60}
+      LOCATION_DB_SYNC_INTERVAL_SECONDS: ${LOCATION_DB_SYNC_INTERVAL_SECONDS:-30}
+      JWT_SECRET: ${JWT_SECRET:-local-only-development-secret-change-before-deploy-0123456789abcdef0123456789abcdef0123456789abcdef}
+      JWT_EXPIRATION_MS: ${JWT_EXPIRATION_MS:-86400000}
+      EVAL_ENABLED: ${EVAL_ENABLED:-true}
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-whsec_aiopen_r2_test}
+      PAYMENT_SIGNATURE_TOLERANCE_SECONDS: ${PAYMENT_SIGNATURE_TOLERANCE_SECONDS:-300}
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      RATE_LIMIT_RPM: ${RATE_LIMIT_RPM:-600}
+      RATE_LIMIT_LOCATION_RPM: ${RATE_LIMIT_LOCATION_RPM:-6000}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      JPA_DDL_AUTO: ${JPA_DDL_AUTO:-update}
+      JPA_SHOW_SQL: ${JPA_SHOW_SQL:-false}
     depends_on:
       postgres:
         condition: service_healthy
