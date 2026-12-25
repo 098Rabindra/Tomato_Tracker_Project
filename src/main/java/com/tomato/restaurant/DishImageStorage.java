@@ -1,23 +1,17 @@
 package com.tomato.restaurant;
 
 import com.tomato.exception.ApiException;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.multipart.MultipartFile;
 
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
-import java.awt.image.BufferedImage;
 import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.Iterator;
 import java.util.Locale;
 import java.util.UUID;
@@ -25,14 +19,13 @@ import java.util.UUID;
 @Component
 public class DishImageStorage {
 
-    private static final Logger log = LoggerFactory.getLogger(DishImageStorage.class);
     private static final long MAX_BYTES = 5L * 1024 * 1024;
     private static final long MAX_PIXELS = 12_000_000L;
 
-    private final Path uploadDirectory;
+    private final DishImageRepository imageRepository;
 
-    public DishImageStorage(@Value("${app.uploads.dir:./uploads}") String uploadDirectory) {
-        this.uploadDirectory = Path.of(uploadDirectory).toAbsolutePath().normalize();
+    public DishImageStorage(DishImageRepository imageRepository) {
+        this.imageRepository = imageRepository;
     }
 
     public String store(MultipartFile image) {
@@ -100,14 +93,15 @@ public class DishImageStorage {
                 throw ApiException.badRequest("IMAGE_TOO_LARGE", "Processed image must be 5 MB or smaller");
             }
 
-            String filename = UUID.randomUUID() + extension;
-            Files.createDirectories(uploadDirectory);
-            Files.write(uploadDirectory.resolve(filename), output.toByteArray());
-            return "/uploads/" + filename;
+            String imageId = UUID.randomUUID().toString();
+            DishImage storedImage = new DishImage();
+            storedImage.setId(imageId);
+            storedImage.setContentType(writerFormat.equals("png") ? "image/png" : "image/jpeg");
+            storedImage.setImageData(output.toByteArray());
+            imageRepository.save(storedImage);
+            return "/api/dishes/images/" + imageId;
         } catch (IOException ex) {
-            log.error("Could not store sanitized dish image", ex);
-            throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR,
-                    "IMAGE_STORAGE_FAILED", "Could not store dish image");
+            throw ApiException.badRequest("INVALID_IMAGE", "Image content is invalid or its dimensions are too large");
         }
     }
 }
