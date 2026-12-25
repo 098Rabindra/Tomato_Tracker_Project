@@ -103,6 +103,8 @@ For the supplied webhook test contract, `.env.example` uses `PAYMENT_WEBHOOK_SEC
 | `GET /api/orders`, `GET /api/orders/:id` | List visible orders or retrieve one (`id`, `status`, `total`, etc.) |
 | `GET /api/orders/:id/events` | Read the chronological order event log |
 | `POST /api/orders/:id/status` | Apply an authorized legal state transition |
+| `POST /api/restaurants/:id/dishes/image` | Upload a sanitized JPEG/PNG image and save it in PostgreSQL |
+| `GET /api/dishes/images/:imageId` | Read a public dish image by its stable ID |
 | `POST /api/riders/:id/location` | Ingest rider location (`lat`/`lng` or `latitude`/`longitude`) |
 | `GET /api/riders/:id/offers` | Return pending offers with `offer_id` and `order_id` |
 | `POST /api/riders/:id/offers/:offerId/accept` | Atomically accept and assign an offer |
@@ -131,6 +133,7 @@ The SSE stream sends an initial `snapshot`, then `payment`, `status`, `rider_ass
 | Signed and replay-window-checked payment webhook | Implemented; integration tests cover forged, stale, and duplicate events |
 | Tool-grounded support and delay classification | Implemented; test profile uses deterministic fallback (no external AI key) |
 | Order batching, surge-aware assignment, rate limiting | Implemented |
+| Dish image uploads | Sanitized JPEG/PNG bytes are stored in PostgreSQL so they survive web-service restarts; re-upload any older images that were stored on an ephemeral filesystem. |
 | 200-order / 100-moving-rider simulator | Available in `LoadSimulator`; see command below. A live benchmark is not implied by the automated tests. |
 
 The tests use H2, the in-memory queue, and the in-memory location store. They do not establish production PostgreSQL/Redis/RabbitMQ performance or prove the 50,000-orders/day target.

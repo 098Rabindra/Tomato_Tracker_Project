@@ -103,6 +103,7 @@ public class SecurityConfig {
                                 "/api/payments/webhook",
                                 "/api/eval/**",
                                 "/uploads/**",
+                                "/api/dishes/images/**",
                                 "/actuator/health",
                                 "/docs",
                                 "/docs/**",

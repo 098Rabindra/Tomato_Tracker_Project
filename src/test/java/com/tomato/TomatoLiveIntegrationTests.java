@@ -269,7 +269,7 @@ class TomatoLiveIntegrationTests {
                 imageBytes.toByteArray());
         assertEquals(201, uploaded.statusCode(), uploaded.body());
         String imageUrl = objectMapper.readTree(uploaded.body()).get("imageUrl").asText();
-        assertTrue(imageUrl.startsWith("/uploads/"));
+        assertTrue(imageUrl.startsWith("/api/dishes/images/"));
 
         HttpRequest imageRequest = HttpRequest.newBuilder()
                 .uri(URI.create(url(imageUrl)))
@@ -280,6 +280,7 @@ class TomatoLiveIntegrationTests {
         assertEquals(200, served.statusCode());
         assertEquals("image/png", served.headers().firstValue("Content-Type").orElse(""));
         assertArrayEquals(imageBytes.toByteArray(), served.body());
+        assertTrue(served.headers().firstValue("Cache-Control").orElse("").contains("immutable"));
     }
 
     @Test
