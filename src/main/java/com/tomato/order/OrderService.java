@@ -18,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -84,6 +85,7 @@ public class OrderService {
         order.setTotal(request.getTotal());
         order.setStatus(OrderStatus.PLACED);
         order.setPaymentStatus(PaymentStatus.PENDING);
+        order.setPaymentMethod(request.getPaymentMethod());
         order.setIdempotencyKey(normalizedKey);
         order.setRestaurantLat(restLat);
         order.setRestaurantLng(restLng);
@@ -150,7 +152,8 @@ public class OrderService {
     }
 
     public List<Order> getActiveOrdersForRider(Long riderId) {
-        return orderRepository.findByRiderIdAndStatusIn(riderId, List.of(OrderStatus.READY, OrderStatus.PICKED_UP));
+        return orderRepository.findByRiderIdAndStatusIn(
+                riderId, List.of(OrderStatus.READY, OrderStatus.PICKED_UP, OrderStatus.DELIVERED));
     }
 
     public List<OrderEvent> getOrderEvents(Long orderId) {
@@ -198,11 +201,16 @@ public class OrderService {
                     "Invalid order status transition: " + currentStatus + " to " + newStatus);
         }
 
-        // M6: Payment gate — never accept order before payment succeeds
-        if (currentStatus == OrderStatus.PLACED && newStatus == OrderStatus.ACCEPTED
+        // Payment must be confirmed before the restaurant starts preparing the order.
+        if (newStatus == OrderStatus.READY && order.getPaymentMethod() == PaymentMethod.ONLINE
                 && order.getPaymentStatus() != PaymentStatus.PAID) {
             throw ApiException.conflict("PAYMENT_REQUIRED",
-                    "Order cannot be accepted before payment succeeds");
+                    "Order cannot be marked ready before payment succeeds");
+        }
+
+        if (newStatus == OrderStatus.DELIVERED && order.getPaymentStatus() != PaymentStatus.PAID) {
+            throw ApiException.conflict("PAYMENT_REQUIRED",
+                    "Order cannot be delivered before payment is collected");
         }
 
         // Rider must be assigned before PICKED_UP
@@ -320,6 +328,11 @@ public class OrderService {
             return;
         }
 
+        if (next == OrderStatus.PICKED_UP && actorRole == Role.RESTAURANT) {
+            assertRestaurantOwner(order, actorUserId);
+            return;
+        }
+
         if (next == OrderStatus.PICKED_UP || next == OrderStatus.DELIVERED) {
             if (actorRole != Role.RIDER) {
                 throw ApiException.forbidden("FORBIDDEN", "Only the assigned rider or admin can mark order " + next);
@@ -345,6 +358,10 @@ public class OrderService {
         Order order = orderRepository.findByIdForUpdate(orderId)
                 .orElseThrow(() -> ApiException.notFound("ORDER_NOT_FOUND",
                         "Order not found with ID: " + orderId));
+        if (order.getPaymentMethod() == PaymentMethod.CASH_ON_DELIVERY) {
+            throw ApiException.conflict("CASH_ON_DELIVERY_ONLY",
+                    "Cash-on-delivery payment must be confirmed by the assigned rider");
+        }
         if (order.getPaymentStatus() != PaymentStatus.PAID) {
             order.setPaymentStatus(PaymentStatus.PAID);
             order.setPaidAt(LocalDateTime.now());
@@ -362,6 +379,10 @@ public class OrderService {
         Order order = orderRepository.findByIdForUpdate(orderId)
                 .orElseThrow(() -> ApiException.notFound("ORDER_NOT_FOUND",
                         "Order not found with ID: " + orderId));
+        if (order.getPaymentMethod() == PaymentMethod.CASH_ON_DELIVERY) {
+            throw ApiException.conflict("CASH_ON_DELIVERY_ONLY",
+                    "Cash-on-delivery payments cannot be failed by the online payment provider");
+        }
         if (order.getPaymentStatus() != PaymentStatus.PAID) {
             order.setPaymentStatus(PaymentStatus.FAILED);
             order.setUpdatedAt(LocalDateTime.now());
@@ -371,6 +392,52 @@ public class OrderService {
             notifyPaymentUpdated(order);
         }
         return order;
+    }
+
+    @Transactional
+    public Order collectCashPayment(Long orderId, BigDecimal amount, Long actorUserId, Role actorRole) {
+        if (actorRole != Role.RIDER) {
+            throw ApiException.forbidden("FORBIDDEN", "Only the assigned rider can confirm cash collection");
+        }
+
+        Order order = orderRepository.findByIdForUpdate(orderId)
+                .orElseThrow(() -> ApiException.notFound("ORDER_NOT_FOUND",
+                        "Order not found with ID: " + orderId));
+        Rider rider = riderService.findByUserId(actorUserId)
+                .orElseThrow(() -> ApiException.forbidden("FORBIDDEN", "Rider profile not found"));
+        if (order.getRiderId() == null || !order.getRiderId().equals(rider.getId())) {
+            throw ApiException.forbidden("FORBIDDEN", "Only the assigned rider can confirm this payment");
+        }
+        if (order.getPaymentMethod() != PaymentMethod.CASH_ON_DELIVERY) {
+            throw ApiException.conflict("CASH_PAYMENT_NOT_ALLOWED",
+                    "Cash collection is only available for cash-on-delivery orders");
+        }
+        if (amount.compareTo(order.getTotal()) != 0) {
+            throw ApiException.badRequest("PAYMENT_AMOUNT_MISMATCH",
+                    "Collected amount must match the order total");
+        }
+        if (order.getPaymentStatus() == PaymentStatus.PAID) {
+            return order;
+        }
+        if (order.getStatus() != OrderStatus.PICKED_UP) {
+            throw ApiException.conflict("ORDER_NOT_PICKED_UP",
+                    "Cash can be collected after the rider picks up the order");
+        }
+        if (order.getPaymentStatus() != PaymentStatus.PENDING) {
+            throw ApiException.conflict("INVALID_PAYMENT_STATUS",
+                    "This cash-on-delivery payment is not pending");
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        order.setPaymentStatus(PaymentStatus.PAID);
+        order.setPaidAt(now);
+        order.setUpdatedAt(now);
+        Order paidOrder = orderRepository.saveAndFlush(order);
+        recordEvent(orderId, "CASH_PAYMENT_COLLECTED", PaymentStatus.PENDING.name(),
+                PaymentStatus.PAID.name(), actorRole.name(), actorUserId,
+                "Assigned rider confirmed cash collection of " + amount.toPlainString());
+        notifyPaymentUpdated(paidOrder);
+        return paidOrder;
     }
 
     public OrderEvent recordEvent(Long orderId, String eventType, String fromStatus, String toStatus,

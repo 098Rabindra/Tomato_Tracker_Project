@@ -19,6 +19,9 @@ import org.springframework.http.HttpStatus;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.math.BigDecimal;
@@ -43,7 +46,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "app.uploads.dir=target/test-uploads")
 class TomatoLiveIntegrationTests {
 
     private static final String WEBHOOK_SECRET = "whsec_aiopen_r2_test";
@@ -93,6 +97,25 @@ class TomatoLiveIntegrationTests {
             builder.method(method, HttpRequest.BodyPublishers.noBody());
         }
         return http.send(builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+    }
+
+    private HttpResponse<String> uploadImage(String path, String token, byte[] imageBytes) throws Exception {
+        String boundary = "TomatoLiveBoundary" + UUID.randomUUID();
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        body.write(("--" + boundary + "\r\n"
+                + "Content-Disposition: form-data; name=\"image\"; filename=\"dish.png\"\r\n"
+                + "Content-Type: image/png\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+        body.write(imageBytes);
+        body.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(url(path)))
+                .timeout(Duration.ofSeconds(10))
+                .header("Authorization", "Bearer " + token)
+                .header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                .POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray()))
+                .build();
+        return http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
     }
 
     private JsonNode createEvalActors(int riders, int restaurants, int customers, int capacity, double lat, double lng)
@@ -193,6 +216,173 @@ class TomatoLiveIntegrationTests {
     }
 
     @Test
+    void restaurantCanUpdateEveryDishField() throws Exception {
+        JsonNode actors = createEvalActors(0, 1, 0, 1, 13.5000, 77.9000);
+        JsonNode restaurant = actors.get("restaurants").get(0);
+        String restaurantToken = restaurant.get("token").asText();
+        long restaurantId = restaurant.get("id").longValue();
+        String dishesPath = "/api/restaurants/" + restaurantId + "/dishes";
+
+        HttpResponse<String> created = sendJson("POST", dishesPath, Map.of(
+                "name", "Original dish",
+                "description", "Original description",
+                "price", new BigDecimal("10.50"),
+                "imageUrl", "/uploads/original.png",
+                "available", true
+        ), restaurantToken, null);
+        assertEquals(201, created.statusCode(), created.body());
+        long dishId = objectMapper.readTree(created.body()).get("id").longValue();
+
+        HttpResponse<String> updated = sendJson("PUT", dishesPath + "/" + dishId, Map.of(
+                "name", "Updated dish",
+                "description", "Updated description",
+                "price", new BigDecimal("25.75"),
+                "imageUrl", "/uploads/updated.png",
+                "available", false
+        ), restaurantToken, null);
+        assertEquals(200, updated.statusCode(), updated.body());
+        JsonNode updatedDish = objectMapper.readTree(updated.body());
+        assertEquals("Updated dish", updatedDish.get("name").asText());
+        assertEquals("Updated description", updatedDish.get("description").asText());
+        assertEquals(0, new BigDecimal("25.75").compareTo(updatedDish.get("price").decimalValue()));
+        assertEquals("/uploads/updated.png", updatedDish.get("imageUrl").asText());
+        assertFalse(updatedDish.get("available").asBoolean());
+
+        HttpResponse<String> listed = sendJson("GET", dishesPath, null, restaurantToken, null);
+        assertEquals(200, listed.statusCode(), listed.body());
+        assertEquals("Updated dish", objectMapper.readTree(listed.body()).get(0).get("name").asText());
+    }
+
+    @Test
+    void restaurantCanUploadDishImageAndCustomersCanReadIt() throws Exception {
+        JsonNode actors = createEvalActors(0, 1, 0, 1, 13.5000, 77.9000);
+        JsonNode restaurant = actors.get("restaurants").get(0);
+        String token = restaurant.get("token").asText();
+        long restaurantId = restaurant.get("id").longValue();
+        BufferedImage image = new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB);
+        ByteArrayOutputStream imageBytes = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(image, "png", imageBytes));
+
+        HttpResponse<String> uploaded = uploadImage(
+                "/api/restaurants/" + restaurantId + "/dishes/image",
+                token,
+                imageBytes.toByteArray());
+        assertEquals(201, uploaded.statusCode(), uploaded.body());
+        String imageUrl = objectMapper.readTree(uploaded.body()).get("imageUrl").asText();
+        assertTrue(imageUrl.startsWith("/uploads/"));
+
+        HttpRequest imageRequest = HttpRequest.newBuilder()
+                .uri(URI.create(url(imageUrl)))
+                .timeout(Duration.ofSeconds(10))
+                .GET()
+                .build();
+        HttpResponse<byte[]> served = http.send(imageRequest, HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, served.statusCode());
+        assertEquals("image/png", served.headers().firstValue("Content-Type").orElse(""));
+        assertArrayEquals(imageBytes.toByteArray(), served.body());
+    }
+
+    @Test
+    void riderCollectsCodBeforeDeliveryAndPaymentIsVisibleToEveryOrderOwner() throws Exception {
+        JsonNode actors = createEvalActors(2, 1, 1, 2, 25.0000, -120.0000);
+        JsonNode rider0 = actors.get("riders").get(0);
+        JsonNode rider1 = actors.get("riders").get(1);
+        JsonNode restaurant = actors.get("restaurants").get(0);
+        JsonNode customer = actors.get("customers").get(0);
+        String restaurantToken = restaurant.get("token").asText();
+        String customerToken = customer.get("token").asText();
+        long restaurantId = restaurant.get("id").longValue();
+        BigDecimal total = new BigDecimal("399.00");
+
+        HttpResponse<String> created = sendJson("POST", "/api/orders", Map.of(
+                "restaurantId", restaurantId,
+                "total", total,
+                "itemsSummary", "1 x Hyderabad biryani",
+                "paymentMethod", "CASH_ON_DELIVERY",
+                "dropoffLat", 13.5010,
+                "dropoffLng", 77.9010
+        ), customerToken, Map.of("Idempotency-Key", "cod-" + UUID.randomUUID()));
+        assertEquals(201, created.statusCode(), created.body());
+        JsonNode createdOrder = objectMapper.readTree(created.body());
+        long orderId = createdOrder.get("id").longValue();
+        assertEquals("CASH_ON_DELIVERY", createdOrder.get("paymentMethod").asText());
+        assertEquals("PENDING", createdOrder.get("paymentStatus").asText());
+
+        assertEquals(200, sendJson("POST", "/api/orders/" + orderId + "/status",
+                Map.of("status", "ACCEPTED"), restaurantToken, null).statusCode());
+        HttpResponse<String> ready = sendJson("POST", "/api/orders/" + orderId + "/status",
+                Map.of("status", "READY"), restaurantToken, null);
+        assertEquals(200, ready.statusCode(), ready.body());
+
+        DispatchOffer offer = waitForPendingOffer(orderId, Duration.ofSeconds(5));
+        assertNotNull(offer, "Expected COD order to be dispatched while payment is pending");
+        JsonNode rider = offer.getRiderId().equals(rider0.get("id").longValue()) ? rider0 : rider1;
+        long riderId = rider.get("id").longValue();
+        String riderToken = rider.get("token").asText();
+        assertEquals(offer.getRiderId(), riderId, "Offer must belong to one of this test's riders");
+        HttpResponse<String> riderAccept = sendJson("POST",
+                "/api/riders/" + riderId + "/offers/" + offer.getId() + "/accept",
+                Map.of(), riderToken, null);
+        assertEquals(200, riderAccept.statusCode(), riderAccept.body());
+
+        HttpResponse<String> riderOrdersBeforePickup = sendJson("GET", "/api/orders", null, riderToken, null);
+        assertEquals(200, riderOrdersBeforePickup.statusCode(), riderOrdersBeforePickup.body());
+        assertEquals("CASH_ON_DELIVERY",
+                objectMapper.readTree(riderOrdersBeforePickup.body()).get(0).get("paymentMethod").asText());
+
+        HttpResponse<String> collectTooEarly = sendJson("POST", "/api/orders/" + orderId + "/cash-payment",
+                Map.of("amount", total), riderToken, null);
+        assertEquals(409, collectTooEarly.statusCode());
+        assertEquals("ORDER_NOT_PICKED_UP",
+                objectMapper.readTree(collectTooEarly.body()).get("error").get("code").asText());
+
+        HttpResponse<String> pickedUp = sendJson("POST", "/api/orders/" + orderId + "/status",
+                Map.of("status", "PICKED_UP"), riderToken, null);
+        assertEquals(200, pickedUp.statusCode(), pickedUp.body());
+
+        JsonNode unassignedRider = riderId == rider0.get("id").longValue() ? rider1 : rider0;
+        HttpResponse<String> unassignedCollection = sendJson("POST",
+                "/api/orders/" + orderId + "/cash-payment",
+                Map.of("amount", total), unassignedRider.get("token").asText(), null);
+        assertEquals(403, unassignedCollection.statusCode(), unassignedCollection.body());
+
+        HttpResponse<String> wrongAmount = sendJson("POST", "/api/orders/" + orderId + "/cash-payment",
+                Map.of("amount", new BigDecimal("398.99")), riderToken, null);
+        assertEquals(400, wrongAmount.statusCode());
+        assertEquals("PAYMENT_AMOUNT_MISMATCH",
+                objectMapper.readTree(wrongAmount.body()).get("error").get("code").asText());
+
+        HttpResponse<String> collected = sendJson("POST", "/api/orders/" + orderId + "/cash-payment",
+                Map.of("amount", total), riderToken, null);
+        assertEquals(200, collected.statusCode(), collected.body());
+        assertEquals("PAID", objectMapper.readTree(collected.body()).get("paymentStatus").asText());
+
+        for (String token : List.of(customerToken, restaurantToken, riderToken)) {
+            HttpResponse<String> visibleOrders = sendJson("GET", "/api/orders", null, token, null);
+            assertEquals(200, visibleOrders.statusCode(), visibleOrders.body());
+            JsonNode visibleOrder = objectMapper.readTree(visibleOrders.body()).get(0);
+            assertEquals(orderId, visibleOrder.get("id").longValue());
+            assertEquals("PAID", visibleOrder.get("paymentStatus").asText());
+        }
+
+        HttpResponse<String> delivered = sendJson("POST", "/api/orders/" + orderId + "/status",
+                Map.of("status", "DELIVERED"), riderToken, null);
+        assertEquals(200, delivered.statusCode(), delivered.body());
+        assertEquals("DELIVERED", objectMapper.readTree(delivered.body()).get("status").asText());
+        HttpResponse<String> riderDeliveryHistory = sendJson("GET", "/api/orders", null, riderToken, null);
+        JsonNode riderOrders = objectMapper.readTree(riderDeliveryHistory.body());
+        boolean riderSeesCompletedDelivery = false;
+        for (JsonNode riderOrder : riderOrders) {
+            if (riderOrder.get("id").longValue() == orderId
+                    && "DELIVERED".equals(riderOrder.get("status").asText())) {
+                riderSeesCompletedDelivery = true;
+                break;
+            }
+        }
+        assertTrue(riderSeesCompletedDelivery, "Rider should see the completed delivery in their order list");
+    }
+
+    @Test
     void idempotencyPaymentSecurityStateMachineAndAiSupportEndToEnd() throws Exception {
         // Isolate far away from other tests
         JsonNode actors = createEvalActors(2, 1, 1, 2, 13.5000, 77.9000);
@@ -220,12 +410,22 @@ class TomatoLiveIntegrationTests {
         assertEquals("PLACED", ordJson.get("status").asText());
         assertEquals(0, new BigDecimal("249.50").compareTo(new BigDecimal(ordJson.get("total").asText())));
 
-        // 2. Payment gate: cannot ACCEPT before payment succeeds
-        HttpResponse<String> prematureAccept = sendJson("POST", "/api/orders/" + orderId1 + "/status",
+        // 2. The restaurant cannot skip directly from PLACED to READY.
+        HttpResponse<String> illegalReady = sendJson("POST", "/api/orders/" + orderId1 + "/status",
+                Map.of("status", "READY"), restToken, null);
+        assertEquals(409, illegalReady.statusCode());
+        assertEquals("INVALID_STATE_TRANSITION",
+                objectMapper.readTree(illegalReady.body()).get("error").get("code").asText());
+
+        // The restaurant may accept before payment, but cannot mark the order ready yet.
+        HttpResponse<String> acceptedBeforePayment = sendJson("POST", "/api/orders/" + orderId1 + "/status",
                 Map.of("status", "ACCEPTED"), restToken, null);
-        assertEquals(409, prematureAccept.statusCode());
+        assertEquals(200, acceptedBeforePayment.statusCode(), acceptedBeforePayment.body());
+        HttpResponse<String> readyBeforePayment = sendJson("POST", "/api/orders/" + orderId1 + "/status",
+                Map.of("status", "READY"), restToken, null);
+        assertEquals(409, readyBeforePayment.statusCode());
         assertEquals("PAYMENT_REQUIRED",
-                objectMapper.readTree(prematureAccept.body()).get("error").get("code").asText());
+                objectMapper.readTree(readyBeforePayment.body()).get("error").get("code").asText());
 
         // 3. Forged signature rejected
         HttpResponse<String> forged = sendSignedWebhook(
@@ -252,15 +452,7 @@ class TomatoLiveIntegrationTests {
         assertEquals(200, dup.statusCode());
         assertEquals("duplicate", objectMapper.readTree(dup.body()).get("status").asText());
 
-        // 6. Illegal transition PLACED -> READY rejected
-        HttpResponse<String> illegal = sendJson("POST", "/api/orders/" + orderId1 + "/status",
-                Map.of("status", "READY"), restToken, null);
-        assertEquals(409, illegal.statusCode());
-
-        // 7. Legal transitions: PLACED -> ACCEPTED -> READY
-        HttpResponse<String> accepted = sendJson("POST", "/api/orders/" + orderId1 + "/status",
-                Map.of("status", "ACCEPTED"), restToken, null);
-        assertEquals(200, accepted.statusCode());
+        // 6. Payment confirmation enables the restaurant to mark the accepted order ready.
         HttpResponse<String> ready = sendJson("POST", "/api/orders/" + orderId1 + "/status",
                 Map.of("status", "READY"), restToken, null);
         assertEquals(200, ready.statusCode());
@@ -268,6 +460,12 @@ class TomatoLiveIntegrationTests {
         // 8. Async dispatch creates offer for a nearby rider
         DispatchOffer offer = waitForPendingOffer(orderId1, Duration.ofSeconds(5));
         assertNotNull(offer, "Expected async dispatch offer to be created");
+
+        HttpResponse<String> pickupWithoutRider = sendJson("POST", "/api/orders/" + orderId1 + "/status",
+                Map.of("status", "PICKED_UP"), restToken, null);
+        assertEquals(409, pickupWithoutRider.statusCode());
+        assertEquals("NO_RIDER_ASSIGNED",
+                objectMapper.readTree(pickupWithoutRider.body()).get("error").get("code").asText());
 
         JsonNode offeredRider = offer.getRiderId().equals(riderId) ? rider0 : actors.get("riders").get(1);
         long chosenRiderId = offeredRider.get("id").longValue();
@@ -300,9 +498,19 @@ class TomatoLiveIntegrationTests {
         assertTrue(sup.get("answer").asText().contains("READY"));
         assertTrue(sup.get("tool_calls").isArray() && sup.get("tool_calls").size() >= 4);
 
-        // 10. Rider delivers: READY -> PICKED_UP -> DELIVERED
-        assertEquals(200, sendJson("POST", "/api/orders/" + orderId1 + "/status",
-                Map.of("status", "PICKED_UP"), chosenRiderToken, null).statusCode());
+        // The owning restaurant can confirm pickup once a rider is assigned.
+        HttpResponse<String> restaurantPickup = sendJson("POST", "/api/orders/" + orderId1 + "/status",
+                Map.of("status", "PICKED_UP"), restToken, null);
+        assertEquals(200, restaurantPickup.statusCode(), restaurantPickup.body());
+
+        HttpResponse<String> onlineCashCollection = sendJson("POST",
+                "/api/orders/" + orderId1 + "/cash-payment",
+                Map.of("amount", new BigDecimal("249.50")), chosenRiderToken, null);
+        assertEquals(409, onlineCashCollection.statusCode());
+        assertEquals("CASH_PAYMENT_NOT_ALLOWED",
+                objectMapper.readTree(onlineCashCollection.body()).get("error").get("code").asText());
+
+        // 10. The assigned rider completes delivery after restaurant pickup confirmation.
         assertEquals(200, sendJson("POST", "/api/orders/" + orderId1 + "/status",
                 Map.of("status", "DELIVERED"), chosenRiderToken, null).statusCode());
 
@@ -558,8 +766,75 @@ class TomatoLiveIntegrationTests {
         long pendingCount = offerRepository.findByOrderId(orderId).stream()
                 .filter(o -> o.getStatus() == OfferStatus.PENDING)
                 .count();
-        assertEquals(1, pendingCount, "Parallel dispatch workers must never create duplicate pending offers");
+        List<DispatchOffer> pendingOffers = offerRepository.findByOrderId(orderId).stream()
+                .filter(o -> o.getStatus() == OfferStatus.PENDING)
+                .toList();
+        assertEquals(4, pendingCount, "Every eligible nearby rider should receive an offer");
+        assertEquals(4, pendingOffers.stream().map(DispatchOffer::getRiderId).distinct().count(),
+                "Each eligible rider should receive only one offer for the order");
         assertEquals(1, created.get());
+
+        DispatchOffer winningOffer = pendingOffers.get(0);
+        JsonNode winningRider = null;
+        for (JsonNode candidate : actors.get("riders")) {
+            if (candidate.get("id").longValue() == winningOffer.getRiderId()) {
+                winningRider = candidate;
+                break;
+            }
+        }
+        assertNotNull(winningRider);
+        HttpResponse<String> accepted = sendJson("POST",
+                "/api/riders/" + winningOffer.getRiderId() + "/offers/" + winningOffer.getId() + "/accept",
+                Map.of(), winningRider.get("token").asText(), null);
+        assertEquals(200, accepted.statusCode(), accepted.body());
+
+        DispatchOffer competingOffer = pendingOffers.get(1);
+        JsonNode competingRider = null;
+        for (JsonNode candidate : actors.get("riders")) {
+            if (candidate.get("id").longValue() == competingOffer.getRiderId()) {
+                competingRider = candidate;
+                break;
+            }
+        }
+        assertNotNull(competingRider);
+        HttpResponse<String> competingAccept = sendJson("POST",
+                "/api/riders/" + competingOffer.getRiderId() + "/offers/" + competingOffer.getId() + "/accept",
+                Map.of(), competingRider.get("token").asText(), null);
+        assertEquals(409, competingAccept.statusCode(), competingAccept.body());
+        assertEquals(1, offerRepository.findByOrderId(orderId).stream()
+                .filter(o -> o.getStatus() == OfferStatus.ACCEPTED)
+                .count(), "Only one rider may win the broadcast offers");
+    }
+
+    @Test
+    void dispatchRadiusExpandsForReadyOrdersWithoutInitialCandidates() throws Exception {
+        JsonNode actors = createEvalActors(1, 1, 1, 2, 40.0000, -70.0000);
+        JsonNode rider = actors.get("riders").get(0);
+        long riderId = rider.get("id").longValue();
+        String riderToken = rider.get("token").asText();
+        String restToken = actors.get("restaurants").get(0).get("token").asText();
+        long restId = actors.get("restaurants").get(0).get("id").longValue();
+
+        HttpResponse<String> location = sendJson("POST", "/api/riders/" + riderId + "/location",
+                Map.of("latitude", 40.1050, "longitude", -70.0000), riderToken, null);
+        assertEquals(200, location.statusCode(), location.body());
+
+        long orderId = createOrder(
+                actors.get("customers").get(0).get("token").asText(),
+                restId, 175.00, "radius-" + UUID.randomUUID());
+        payAndReadyOrder(restToken, orderId, 175.00);
+
+        assertTrue(dispatchOfferService.dispatchNextRider(orderId).isEmpty(),
+                "A rider beyond the initial radius should not receive the first offer");
+
+        Order order = orderRepository.findById(orderId).orElseThrow();
+        order.setReadyAt(LocalDateTime.now().minusSeconds(120));
+        orderRepository.saveAndFlush(order);
+
+        DispatchOffer offer = dispatchOfferService.dispatchNextRider(orderId).orElse(null);
+        assertNotNull(offer, "The dispatch radius should expand after an order waits without candidates");
+        assertEquals(riderId, offer.getRiderId());
+        assertTrue(offer.getDistanceKm() > 5.0 && offer.getDistanceKm() < 15.0);
     }
 
     @Test

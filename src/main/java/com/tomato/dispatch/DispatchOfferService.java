@@ -18,7 +18,9 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
@@ -320,9 +322,8 @@ public class DispatchOfferService {
     }
 
     /**
-     * Picks the best eligible nearby rider considering distance, surge-expanded radius,
-     * route batching, and active pending-offer load balancing so bursts fan out cleanly
-     * across the fleet instead of piling onto one closest rider.
+     * Sends the ready order to every eligible nearby rider. The order lock and atomic
+     * assignment ensure that only the first rider to accept can claim it.
      */
     @Transactional
     public Optional<DispatchOffer> dispatchNextRider(Long orderId) {
@@ -364,9 +365,15 @@ public class DispatchOfferService {
 
         double surgeFactor = Math.max(1.0, order.getSurgeMultiplier());
         int attemptNumber = previousOffers.size() + 1;
+        LocalDateTime readySince = order.getReadyAt() != null ? order.getReadyAt() : order.getCreatedAt();
+        long elapsedExpansionSteps = readySince == null
+                ? 0
+                : Math.max(0, Duration.between(readySince, now).getSeconds() / 15);
+        long offerExpansionSteps = Math.max(0, attemptNumber - 1);
+        long expansionSteps = Math.max(offerExpansionSteps, elapsedExpansionSteps);
         double expandedRadius = Math.min(
                 maxRadiusKm,
-                baseRadiusKm * surgeFactor + Math.min(attemptNumber - 1, 5) * 1.5
+                baseRadiusKm * surgeFactor + expansionSteps * 1.5
         );
 
         List<RiderService.RiderCandidate> candidates = riderService.findNearbyCandidates(
@@ -399,32 +406,32 @@ public class DispatchOfferService {
             return Optional.empty();
         }
 
-        ScoredCandidate chosen = scored.get(0);
-        Rider rider = chosen.candidate().rider();
+        List<DispatchOffer> createdOffers = new ArrayList<>(scored.size());
+        for (ScoredCandidate candidate : scored) {
+            Rider rider = candidate.candidate().rider();
+            DispatchOffer newOffer = new DispatchOffer();
+            newOffer.setOrderId(orderId);
+            newOffer.setRiderId(rider.getId());
+            newOffer.setStatus(OfferStatus.PENDING);
+            newOffer.setAttemptNumber(attemptNumber);
+            newOffer.setDistanceKm(GeoUtils.round(candidate.candidate().distanceKm(), 2));
+            newOffer.setBatched(candidate.batched());
+            newOffer.setCreatedAt(now);
+            newOffer.setExpiresAt(now.plusSeconds(offerTimeoutSeconds));
 
-        DispatchOffer newOffer = new DispatchOffer();
-        newOffer.setOrderId(orderId);
-        newOffer.setRiderId(rider.getId());
-        newOffer.setStatus(OfferStatus.PENDING);
-        newOffer.setAttemptNumber(attemptNumber);
-        newOffer.setDistanceKm(GeoUtils.round(chosen.candidate().distanceKm(), 2));
-        newOffer.setBatched(chosen.batched());
-        newOffer.setCreatedAt(now);
-        newOffer.setExpiresAt(now.plusSeconds(offerTimeoutSeconds));
-
-        DispatchOffer saved = offerRepository.saveAndFlush(newOffer);
-
-        String note = chosen.batched()
-                ? "Batched offer " + saved.getId() + " sent to rider " + rider.getId()
-                + " (" + saved.getDistanceKm() + " km away, expires in " + offerTimeoutSeconds + "s)"
-                : "Offer " + saved.getId() + " sent to rider " + rider.getId()
-                + " (" + saved.getDistanceKm() + " km away, expires in " + offerTimeoutSeconds + "s)";
-        orderService.recordEvent(orderId, "OFFER_CREATED", order.getStatus().name(), order.getStatus().name(),
-                "SYSTEM", null, note);
-
-        log.debug("Created dispatch offerId={} for orderId={} -> riderId={} (dist={}km, batched={})",
-                saved.getId(), orderId, rider.getId(), saved.getDistanceKm(), saved.isBatched());
-        return Optional.of(saved);
+            DispatchOffer saved = offerRepository.saveAndFlush(newOffer);
+            String note = candidate.batched()
+                    ? "Batched offer " + saved.getId() + " sent to rider " + rider.getId()
+                    + " (" + saved.getDistanceKm() + " km away, expires in " + offerTimeoutSeconds + "s)"
+                    : "Offer " + saved.getId() + " sent to rider " + rider.getId()
+                    + " (" + saved.getDistanceKm() + " km away, expires in " + offerTimeoutSeconds + "s)";
+            orderService.recordEvent(orderId, "OFFER_CREATED", order.getStatus().name(), order.getStatus().name(),
+                    "SYSTEM", null, note);
+            log.debug("Created dispatch offerId={} for orderId={} -> riderId={} (dist={}km, batched={})",
+                    saved.getId(), orderId, rider.getId(), saved.getDistanceKm(), saved.isBatched());
+            createdOffers.add(saved);
+        }
+        return Optional.of(createdOffers.get(0));
     }
 
     private List<ScoredCandidate> scoreCandidates(List<RiderService.RiderCandidate> candidates,

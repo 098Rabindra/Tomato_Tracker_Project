@@ -3,8 +3,10 @@ package com.tomato.order;
 import com.tomato.auth.JwtUtils;
 import com.tomato.exception.ApiException;
 import com.tomato.order.dto.CreateOrderRequest;
+import com.tomato.order.dto.CollectCashPaymentRequest;
 import com.tomato.order.dto.UpdateOrderStatusRequest;
 import com.tomato.restaurant.RestaurantService;
+import com.tomato.rider.RiderService;
 import com.tomato.user.Role;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -22,10 +24,12 @@ public class OrderController {
 
     private final OrderService orderService;
     private final RestaurantService restaurantService;
+    private final RiderService riderService;
 
-    public OrderController(OrderService orderService, RestaurantService restaurantService) {
+    public OrderController(OrderService orderService, RestaurantService restaurantService, RiderService riderService) {
         this.orderService = orderService;
         this.restaurantService = restaurantService;
+        this.riderService = riderService;
     }
 
     @PostMapping
@@ -60,6 +64,12 @@ public class OrderController {
                     .map(r -> r.getId())
                     .orElse(-1L);
             return ResponseEntity.ok(orderService.getOrdersByRestaurant(restId));
+        }
+        if (role == Role.RIDER) {
+            Long riderId = riderService.findByUserId(userId)
+                    .map(r -> r.getId())
+                    .orElseThrow(() -> ApiException.notFound("RIDER_NOT_FOUND", "Rider profile not found"));
+            return ResponseEntity.ok(orderService.getActiveOrdersForRider(riderId));
         }
         return ResponseEntity.ok(orderService.getOrdersByCustomer(userId));
     }
@@ -116,5 +126,16 @@ public class OrderController {
 
         Order updatedOrder = orderService.updateOrderStatus(id, status, userId, role, request.getReason());
         return ResponseEntity.ok(updatedOrder);
+    }
+
+    @PostMapping("/{id}/cash-payment")
+    @PreAuthorize("hasRole('RIDER')")
+    public ResponseEntity<Order> collectCashPayment(
+            @PathVariable Long id,
+            @Valid @RequestBody CollectCashPaymentRequest request,
+            @AuthenticationPrincipal Jwt jwt) {
+        Order paidOrder = orderService.collectCashPayment(
+                id, request.amount(), JwtUtils.getUserId(jwt), JwtUtils.getRole(jwt));
+        return ResponseEntity.ok(paidOrder);
     }
 }
