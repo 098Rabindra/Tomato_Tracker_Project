@@ -1,5 +1,6 @@
 package com.tomato.order.dto;
 
+import com.tomato.order.PaymentMethod;
 import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import jakarta.validation.constraints.DecimalMin;
@@ -41,6 +42,9 @@ public class CreateOrderRequest {
     private Object items;
 
     private String notes;
+
+    @JsonAlias("payment_method")
+    private PaymentMethod paymentMethod = PaymentMethod.ONLINE;
 
     public Long getRestaurantId() {
         return restaurantId;
@@ -135,6 +139,14 @@ public class CreateOrderRequest {
 
     public void setNotes(String notes) {
         this.notes = notes;
+    }
+
+    public PaymentMethod getPaymentMethod() {
+        return paymentMethod != null ? paymentMethod : PaymentMethod.ONLINE;
+    }
+
+    public void setPaymentMethod(PaymentMethod paymentMethod) {
+        this.paymentMethod = paymentMethod;
     }
 
     private static Double extractCoord(Map<String, Object> map, String k1, String k2) {

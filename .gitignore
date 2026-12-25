@@ -1,5 +1,7 @@
 HELP.md
 target/
+/uploads/
+/frontend/node_modules/
 /.env
 .mvn/wrapper/maven-wrapper.jar
 !**/src/main/**/target/

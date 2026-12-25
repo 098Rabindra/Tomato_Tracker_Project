@@ -102,6 +102,7 @@ public class SecurityConfig {
                                 "/api/auth/**",
                                 "/api/payments/webhook",
                                 "/api/eval/**",
+                                "/uploads/**",
                                 "/actuator/health",
                                 "/docs",
                                 "/docs/**",
